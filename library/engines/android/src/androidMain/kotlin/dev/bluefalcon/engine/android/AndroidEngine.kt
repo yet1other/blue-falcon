@@ -333,6 +333,27 @@ class AndroidEngine(
             gattCallback.withCurrent(gatt) { gatt.requestConnectionPriority(priority.toNative()) }
         }
     }
+
+    override fun requestConnectionPriorityWithResult(
+        peripheral: BluetoothPeripheral,
+        priority: ConnectionPriority,
+    ): ConnectionPriorityResult {
+        val device = (peripheral as? AndroidBluetoothPeripheral)?.device
+            ?: return ConnectionPriorityResult.Disconnected
+        val nativePriority = priority.toNative()
+        val accepted = mutableListOf<Boolean>()
+        try {
+            gattCallback.gattsForDevice(device).forEach { gatt ->
+                gattCallback.withCurrent(gatt) { accepted.add(gatt.requestConnectionPriority(nativePriority)) }
+            }
+        } catch (cause: SecurityException) {
+            logger?.warn("requestConnectionPriority: $priority failed", cause)
+            return ConnectionPriorityResult.Failed(cause)
+        }
+        return connectionPriorityResultOf(accepted).also {
+            logger?.debug("requestConnectionPriority: $priority -> $it")
+        }
+    }
     
     override suspend fun discoverServices(peripheral: BluetoothPeripheral, serviceUUIDs: List<Uuid>) {
         val device = (peripheral as? AndroidBluetoothPeripheral)?.device ?: return
@@ -1670,6 +1691,16 @@ internal fun parseAdvertisedLocalName(raw: ByteArray): String? {
 
 /** Framework-independent `ScanSettings` values, so the mapping is unit-testable. */
 internal data class AndroidScanSettings(val scanMode: Int, val reportDelayMillis: Long)
+
+/**
+ * Maps the return value of `BluetoothGatt.requestConnectionPriority` on each current GATT client
+ * of a device. A device normally has one; the request counts as taken if any of them took it.
+ */
+internal fun connectionPriorityResultOf(accepted: List<Boolean>): ConnectionPriorityResult = when {
+    accepted.isEmpty() -> ConnectionPriorityResult.Disconnected
+    accepted.any { it } -> ConnectionPriorityResult.Requested
+    else -> ConnectionPriorityResult.Rejected
+}
 
 /** [ScanConfig] defaults map to the previous hardcoded `SCAN_MODE_LOW_LATENCY` and no batching. */
 internal fun ScanConfig.toAndroidScanSettings(): AndroidScanSettings = AndroidScanSettings(
